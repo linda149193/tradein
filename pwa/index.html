@@ -91,14 +91,13 @@ body{padding-top:max(16px,env(safe-area-inset-top,0px))}
   <section class="upd" aria-label="更新數據">
     <div class="upd-row">
       <button class="btn" id="upd">更新數據</button>
-      <span class="msg" id="msg">從 Google Drive 抓取最新的兩份價目表。</span>
+      <span class="msg" id="msg">從 Google Drive 抓取最新一期價目表。</span>
     </div>
     <details class="manual">
       <summary>抓取失敗時，手動選擇 PDF</summary>
       <div class="f">
-        <label>回收價 PDF <input type="file" id="fb" accept="application/pdf"></label>
-        <label>加碼金 PDF <input type="file" id="fx" accept="application/pdf"></label>
-        <button class="btn ghost" id="upm">用這兩份檔案更新</button>
+        <label>價目表 PDF（回收價與加碼金合併檔） <input type="file" id="fb" accept="application/pdf"></label>
+        <button class="btn ghost" id="upm">用這份檔案更新</button>
       </div>
     </details>
   </section>
@@ -172,20 +171,32 @@ body{padding-top:max(16px,env(safe-area-inset-top,0px))}
       });
     });
   }
-  // 從最新的檔案開始找，挑第一份「已經到生效日」的
-  function pick(kind,folderId,fileId){
-    if(!folderId)return driveGet(fileId);
-    return listPdfs(folderId).then(function(c){
+  // 資料夾（含年度子資料夾）裡最近修改的檔案
+  var FOLDER_ID="1sXOFbvcC9tDqfadEa5xdMRNnrhI5Prfq";   // 「小米之家舊換新」資料夾（config.js 有填 folderId 時以 config.js 為準）
+  function candidates(){
+    var c=cfg(), ids=[c.folderId||FOLDER_ID];
+    return Promise.all(ids.map(listPdfs)).then(function(rs){
+      var all=[],seen={};
+      rs.forEach(function(r){r.forEach(function(f){if(!seen[f.id]){seen[f.id]=1;all.push(f)}})});
+      all.sort(function(a,b){return a.modifiedTime<b.modifiedTime?1:-1});
+      return all.slice(0,6);
+    });
+  }
+  // 從最新的檔案開始找：格式要符合、而且已經到生效日
+  function pick(){
+    return candidates().then(function(c){
       if(!c.length)throw new Error("資料夾裡找不到 PDF 檔案。");
-      var today=new Date();
+      var today=new Date(), tried=[];
       function tryAt(i){
-        if(i>=c.length)throw new Error("找不到已生效的檔案，最新的檔案都還沒到生效日。");
+        if(i>=c.length)throw new Error("找不到可用的最新檔案"+(skippedAll.length?"（尚未生效："+skippedAll.join("、")+"）":"")+(tried.length?"（"+tried.join("；")+"）":"")+"。");
         return driveGet(c[i].id).then(function(buf){
-          return TradeInParse.readPdf(buf.slice(0)).then(function(pages){
-            var st=TradeInParse.startOf(pages,kind);
-            if(st&&st>today){skippedAll.push(c[i].name+"（"+(st.getMonth()+1)+"/"+st.getDate()+" 起）");return tryAt(i+1)}
-            used.push(c[i].name);return buf;
-          });
+          return TradeInParse.readPdf(buf).then(TradeInParse.buildCombined).catch(function(){return null});
+        }).then(function(res){
+          var rp=res&&res.report;
+          if(!rp||rp.rows<100||rp.bad>5||rp.n<1||!res.data.meta.updated){tried.push(c[i].name+"：格式不符");return tryAt(i+1)}
+          var u=res.data.meta.updated.split("-"), st=new Date(+u[0],+u[1]-1,+u[2]);
+          if(st>today){skippedAll.push(c[i].name+"（"+(st.getMonth()+1)+"/"+st.getDate()+" 起）");return tryAt(i+1)}
+          used.push(c[i].name);return res;
         });
       }
       return tryAt(0);
@@ -193,7 +204,7 @@ body{padding-top:max(16px,env(safe-area-inset-top,0px))}
   }
   function finish(res){
     var rp=res.report, prev=DATA.rows.length;
-    if(rp.rows<100||rp.bad>5||rp.onlyBase>20)throw new Error("新檔案格式和預期不同（解析 "+rp.rows+" 筆，異常 "+rp.bad+" 筆），已保留原本的資料。請通知管理員。");
+    if(rp.rows<100||rp.bad>5)throw new Error("新檔案格式和預期不同（解析 "+rp.rows+" 筆，異常 "+rp.bad+" 筆），已保留原本的資料。請通知管理員。");
     if(prev&&rp.rows<prev*0.7)throw new Error("新資料只有 "+rp.rows+" 筆，比原本的 "+prev+" 筆少很多，已保留原本的資料。請通知管理員。");
     res.data.meta.fetchedAt=stamp();
     try{localStorage.setItem(KEY,JSON.stringify(res.data))}catch(e){}
@@ -201,21 +212,20 @@ body{padding-top:max(16px,env(safe-area-inset-top,0px))}
     var diff=rp.rows-prev;
     var m=res.data.meta, bp=(m.basePeriod||"").replace("–","～"), seen=[];
     m.columns.forEach(function(c){var p=(c.period||"").replace("–","～");if(p&&seen.indexOf(p)<0)seen.push(p)});
-    msg("已更新至 "+bp+" 這一期（共 "+rp.rows+" 款，"+(diff>=0?"+":"")+diff+"）。加碼金期間："+(seen.join("、")||"未標示")+(used.length?"。使用檔案："+used.join("、"):"")+(skippedAll.length?"。尚未生效、已略過："+skippedAll.join("、"):"")+(rp.colsOk?"":"。加碼表頭無法辨識，欄位名稱請確認"),rp.colsOk?"ok":"err");
+    msg("已更新至 "+bp+" 這一期（共 "+rp.rows+" 款，"+(diff>=0?"+":"")+diff+"）。加碼金期間："+(seen.join("、")||"未標示")+(used.length?"。使用檔案："+used.join("、"):"")+(skippedAll.length?"。尚未生效、已略過："+skippedAll.join("、"):"")+(rp.colsOk?"":"。表頭無法完整辨識，欄位名稱或期間請確認"),rp.colsOk?"ok":"err");
   }
-  function doUpdate(getBase,getBonus){
+  function doUpdate(get){
     $("upd").disabled=true;$("upm").disabled=true;msg("更新中…");
-    return Promise.all([getBase(),getBonus()]).then(function(bufs){
-      return Promise.all([TradeInParse.readPdf(bufs[0]),TradeInParse.readPdf(bufs[1])]);
-    }).then(function(pp){finish(TradeInParse.build(pp[0],pp[1],DATA.meta.columns))})
+    return Promise.resolve().then(get).then(finish)
     .catch(function(e){msg(e.message||"更新失敗，請稍後再試。","err")})
     .then(function(){$("upd").disabled=false;$("upm").disabled=false});
   }
-  $("upd").addEventListener("click",function(){var c=window.TRADEIN_CONFIG||{};used=[];skippedAll=[];doUpdate(function(){return pick("base",c.baseFolderId,c.baseFileId)},function(){return pick("bonus",c.bonusFolderId,c.bonusFileId)})});
+  $("upd").addEventListener("click",function(){used=[];skippedAll=[];doUpdate(pick)});
   $("upm").addEventListener("click",function(){
-    var a=$("fb").files[0],b=$("fx").files[0];
-    if(!a||!b){msg("請先選好兩份 PDF。","err");return}
-    used=[];skippedAll=[];doUpdate(function(){return a.arrayBuffer()},function(){return b.arrayBuffer()});
+    var a=$("fb").files[0];
+    if(!a){msg("請先選好 PDF。","err");return}
+    used=[a.name];skippedAll=[];
+    doUpdate(function(){return a.arrayBuffer().then(TradeInParse.readPdf).then(TradeInParse.buildCombined)});
   });
   if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(function(){});
 
