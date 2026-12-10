@@ -272,17 +272,14 @@ dialog::backdrop{background:rgba(22,22,22,.55);backdrop-filter:blur(3px)}
       <div class="updrow"><button type="button" class="btn y sm" id="upd">↻ 從 Drive 更新舊換新資料</button><span class="hint" id="ustamp"></span></div>
       <p class="umsg" id="umsg" role="status"></p>
       <div class="uwarn" id="uwarn" hidden><span id="uwarnTxt"></span><div class="updrow"><button type="button" class="btn sm" id="ucancel">保留目前資料</button><button type="button" class="btn p sm" id="uapply">仍要套用</button></div></div>
-      <p class="hint">固定來源：<a class="lk" href="https://drive.google.com/drive/folders/13fc_cKokUyXNI6FzFvFxex-OINZBZ0Iz" target="_blank" rel="noopener">回收價資料夾 ↗</a>・<a class="lk" href="https://drive.google.com/drive/folders/1PcZAF2Y4z7u7NL-HgP8JNxuYggojTwSU" target="_blank" rel="noopener">加碼金資料夾 ↗</a>（含 2026、2027… 子資料夾，自動抓最新上傳的 PDF）</p>
+      <p class="hint">固定來源：<a class="lk" href="https://drive.google.com/drive/folders/1sXOFbvcC9tDqfadEa5xdMRNnrhI5Prfq" target="_blank" rel="noopener">小米之家舊換新資料夾 ↗</a>（含 2026、2027… 子資料夾，自動抓最新、已生效的「回收價與加碼金」PDF）</p>
       <details class="manual" id="linkBox"><summary>貼上新的 Drive 連結更新</summary>
-        <label class="l" for="lb">回收價 PDF 或資料夾連結</label><input id="lb" type="url" inputmode="url" placeholder="https://drive.google.com/file/d/…">
-        <label class="l" for="lx">加碼金 PDF 或資料夾連結</label><input id="lx" type="url" inputmode="url" placeholder="https://drive.google.com/file/d/…">
-        <p class="hint">只換其中一份也可以，空白的那份會沿用固定資料夾。</p>
-        <button type="button" class="btn y sm" id="upl" style="margin-top:8px">用這些連結立即更新</button>
+        <label class="l" for="lb">PDF 或資料夾連結</label><input id="lb" type="url" inputmode="url" placeholder="https://drive.google.com/file/d/…">
+        <button type="button" class="btn y sm" id="upl" style="margin-top:10px">用這個連結立即更新</button>
       </details>
       <details class="manual"><summary>Drive 無法使用？手動選擇 PDF</summary>
-        <label class="l" for="fb">回收價 PDF</label><input type="file" id="fb" accept="application/pdf">
-        <label class="l" for="fx">加碼金 PDF</label><input type="file" id="fx" accept="application/pdf">
-        <button type="button" class="btn sm" id="upm" style="margin-top:10px">用這兩份 PDF 更新</button>
+        <label class="l" for="fb">回收價與加碼金 PDF</label><input type="file" id="fb" accept="application/pdf">
+        <button type="button" class="btn sm" id="upm" style="margin-top:10px">用這份 PDF 更新</button>
       </details>
     </div>
     <div class="seg" id="ti"><button data-v="1">使用舊換新 V</button><button data-v="0">無舊換新 X</button></div>
@@ -691,7 +688,7 @@ $('pdf').onclick=async()=>{
 $('reset').onclick=()=>{for(const id of ['cust','vat','tel','mail','member','memo','valid','dep','sdisc','aname','adisc','cdisc','cplan','odisc','oname','addon','addonP','tprice','tq','tbonus','customName'])$(id).value='';Object.assign(S,INIT);tsel=null;bonusTouched=false;$('tbrand').selectedIndex=0;newModel();renderCarrier();renderTI();renderPick();toast('已重設')};
 
 /* ---- 舊換新資料：Drive 更新 ---- */
-const DC=window.TRADEIN_CONFIG||{},DRIVE={base:DC.baseFolderId||'13fc_cKokUyXNI6FzFvFxex-OINZBZ0Iz',bonus:DC.bonusFolderId||'1PcZAF2Y4z7u7NL-HgP8JNxuYggojTwSU'};
+const DC=window.TRADEIN_CONFIG||{},DRIVE_FOLDER=DC.folderId||'1sXOFbvcC9tDqfadEa5xdMRNnrhI5Prfq';
 const GD='Google Drive',LKEY='mijia.tradein.v1';
 let MCP=null,pending=null;
 try{window.claude&&window.claude.use&&window.claude.use('mcp').then(m=>{MCP=m}).catch(()=>{})}catch(e){}
@@ -717,47 +714,61 @@ function parseDrive(u){
  if(/^[\w-]{20,}$/.test(u))return {kind:'file',id:u};
  return false;
 }
-const CFG=()=>(window.TRADEIN_CONFIG&&window.TRADEIN_CONFIG.apiKey&&!/請貼上/.test(window.TRADEIN_CONFIG.apiKey))?window.TRADEIN_CONFIG:null;
+const CFG=()=>(DC.apiKey&&!/請貼上/.test(DC.apiKey))?DC:null;
 const canDrive=()=>!!(MCP||CFG());
-async function apiList(q){
- const r=await fetch('https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(q)+'&fields='+encodeURIComponent('files(id,name,mimeType,createdTime,modifiedTime)')+'&pageSize=200&key='+encodeURIComponent(CFG().apiKey));
- if(!r.ok)throw {msg:`無法讀取 Google Drive（${r.status}），請確認資料夾已設為「知道連結的人都能檢視」。`};
+const FOLDER_MT='application/vnd.google-apps.folder',PDF_MT='application/pdf';
+const API='https://www.googleapis.com/drive/v3/files';
+async function listChildren(id){
+ if(MCP){
+  const r=await call('search_files',{query:`parentId = '${id}' and trashed = false`,pageSize:100,excludeContentSnippets:true});
+  return ((r.payload||{}).files||[]).map(f=>({id:f.id,name:f.title||f.name||'',mimeType:f.mimeType,createdTime:f.createdTime,modifiedTime:f.modifiedTime}));
+ }
+ const r=await fetch(API+'?q='+encodeURIComponent(`'${id}' in parents and trashed = false`)+'&fields='+encodeURIComponent('files(id,name,mimeType,createdTime,modifiedTime)')+'&pageSize=200&key='+encodeURIComponent(CFG().apiKey));
+ if(!r.ok)throw {msg:`無法讀取 Google Drive 資料夾（${r.status}），請確認資料夾已設為「知道連結的人都能檢視」。`};
  return (await r.json()).files||[];
 }
-async function apiPdfs(folder,depth=0){
- const items=await apiList(`'${folder}' in parents and trashed = false`);
- let pdfs=items.filter(x=>x.mimeType==='application/pdf');
- if(depth<2)for(const sub of items.filter(x=>x.mimeType==='application/vnd.google-apps.folder'))pdfs=pdfs.concat(await apiPdfs(sub.id,depth+1));
+async function listPdfs(id,depth=0){
+ const items=await listChildren(id);let pdfs=items.filter(x=>x.mimeType===PDF_MT);
+ if(depth<2)for(const sub of items.filter(x=>x.mimeType===FOLDER_MT))pdfs=pdfs.concat(await listPdfs(sub.id,depth+1));
  return pdfs;
 }
-async function apiFile(src,label){
- let f;
- if(src.kind==='file')f={id:src.id,name:label+'（連結）'};
- else{const t=x=>Date.parse(x.createdTime||x.modifiedTime||0)||0;f=(await apiPdfs(src.id)).sort((a,b)=>t(b)-t(a))[0];
-  if(!f)throw {msg:`Drive 的${label}資料夾裡找不到 PDF。`};}
- const r=await fetch('https://www.googleapis.com/drive/v3/files/'+f.id+'?alt=media&key='+encodeURIComponent(CFG().apiKey));
- if(!r.ok)throw {msg:`無法下載「${f.name}」（${r.status}），請確認檔案已設為「知道連結的人都能檢視」。`};
- const buf=await r.arrayBuffer();
- if(new TextDecoder().decode(new Uint8Array(buf,0,5))!=='%PDF-')throw {msg:`「${f.name}」不是有效的 PDF。`};
- return {buf,name:f.name};
-}
-async function driveFile(src,label){
- if(typeof src==='string')src={kind:'folder',id:src};
- if(!MCP&&CFG())return apiFile(src,label);
- let f;
- if(src.kind==='file')f={id:src.id,title:label+'（連結）'};
- else{
-  const r=await call('search_files',{query:`'${src.id}' in ancestors and mimeType = 'application/pdf' and trashed = false`,orderBy:'modifiedTime desc',pageSize:100,excludeContentSnippets:true});
-  const p=r.payload||{},t=x=>Date.parse(x.createdTime||x.modifiedTime||0)||0;
-  f=(p.files||[]).filter(x=>x&&x.id).sort((a,b)=>t(b)-t(a))[0];
-  if(!f||!f.id)throw {msg:`Drive 的${label}資料夾裡找不到 PDF，或你的 Google 帳號沒有權限查看。`};
+async function getPdf(f){
+ let buf;
+ if(MCP){
+  const d=await call('download_file_content',{fileId:f.id});
+  const s=findB64(d.payload)||findB64(d.content)||findB64(d.structuredContent);
+  if(!s)throw {msg:`無法下載「${f.name}」。`};
+  buf=b64buf(s);
+ }else{
+  const r=await fetch(API+'/'+f.id+'?alt=media&key='+encodeURIComponent(CFG().apiKey));
+  if(!r.ok)throw {msg:`無法下載「${f.name}」（${r.status}），請確認檔案已設為「知道連結的人都能檢視」。`};
+  buf=await r.arrayBuffer();
  }
- const d=await call('download_file_content',{fileId:f.id});
- const s=findB64(d.payload)||findB64(d.content)||findB64(d.structuredContent);
- if(!s)throw {msg:`無法下載「${f.title||f.name||label}」。`};
- const buf=b64buf(s);
- if(new TextDecoder().decode(new Uint8Array(buf,0,5))!=='%PDF-')throw {msg:`「${f.title||label}」不是有效的 PDF。`};
- return {buf,name:f.title||f.name||label};
+ if(new TextDecoder().decode(new Uint8Array(buf,0,5))!=='%PDF-')throw {msg:`「${f.name}」不是有效的 PDF。`};
+ return buf;
+}
+async function parseOne(buf){await pdfLibs();return TradeInParse.buildCombined(await TradeInParse.readPdf(buf))}
+const okRes=res=>{const rp=res&&res.report;return !!(rp&&rp.rows>=100&&rp.bad<=5&&rp.n>=1&&res.data.meta.updated&&res.data.meta.basePeriod)};
+const notYet=res=>{const u=res.data.meta.updated.split('-');return new Date(+u[0],+u[1]-1,+u[2])>new Date()};
+const BADFMT='這份 PDF 格式和預期不同（需為「舊機回收價與加碼金」合併表），已保留原本的資料。';
+async function pickFrom(src){
+ if(src.kind==='file'){
+  const f={id:src.id,name:'貼上的連結檔案'},res=await parseOne(await getPdf(f));
+  if(!okRes(res))throw {msg:BADFMT};
+  return {res,files:[f.name],skipped:[]};
+ }
+ const k=x=>Math.max(Date.parse(x.createdTime||0)||0,Date.parse(x.modifiedTime||0)||0);
+ const c=(await listPdfs(src.id)).sort((a,b)=>k(b)-k(a)).slice(0,6);
+ if(!c.length)throw {msg:'Drive 資料夾裡找不到 PDF，或你的 Google 帳號沒有權限查看。'};
+ const tried=[],skipped=[];
+ for(const f of c){
+  let res=null;
+  try{res=await parseOne(await getPdf(f))}catch(e){if(e&&(e.code||e.msg))throw e}
+  if(!okRes(res)){tried.push(f.name+'：格式不符');continue}
+  if(notYet(res)){skipped.push(`${f.name}（${res.data.meta.updated.slice(5).replace('-','/')} 起生效）`);continue}
+  return {res,files:[f.name],skipped};
+ }
+ throw {msg:'找不到可用的最新檔案'+(skipped.length?`（尚未生效：${skipped.join('、')}）`:'')+(tried.length?`（${tried.join('；')}）`:'')+'。'};
 }
 function errText(e){
  if(e&&e.msg)return e.msg;
@@ -784,44 +795,37 @@ function applyTD(d,save){
  renderBrands();$('tq').value='';tsel=null;bonusTouched=false;
  S.bcol=bcFor(mod());renderBcol();autoBonus();renderTI();showStamp();calc();
 }
-async function runUpdate(getBase,getBonus){
+async function runUpdate(getPick){
  for(const id of ['upd','upm','upl'])$(id).disabled=true;$('uwarn').hidden=true;pending=null;
  umsg('更新中…讀取並解析 PDF，約需 10～20 秒');
  try{
-  const [a,b]=await Promise.all([getBase(),getBonus()]);
-  await pdfLibs();
-  const [pa,pb]=await Promise.all([TradeInParse.readPdf(a.buf),TradeInParse.readPdf(b.buf)]);
-  const res=TradeInParse.build(pa,pb,TD&&TD.meta.columns),rp=res.report,prev=TD?TD.rows.length:0;
-  if(rp.rows<100||rp.bad>5||rp.onlyBase>20)throw {msg:`新檔案格式和預期不同（解析 ${rp.rows} 筆，異常 ${rp.bad} 筆），已保留原本的資料。`};
+  const {res,files,skipped}=await getPick(),rp=res.report,d=res.data,prev=TD?TD.rows.length:0;
   if(prev&&rp.rows<prev*0.7)throw {msg:`新資料只有 ${rp.rows} 筆，比原本的 ${prev} 筆少很多，已保留原本的資料。`};
-  const d=res.data;
-  if(!d.meta.updated||!d.meta.basePeriod)throw {msg:'無法從回收價 PDF 辨識資料期間，已保留原本的資料。請確認選到的是回收價表。'};
-  if(d.meta.columns.some(c=>!c.name||c.name.length>60))throw {msg:'無法辨識加碼金表的機型欄位，已保留原本的資料。請確認選到的是加碼金表。'};
-  d.meta.fetchedAt=nowStamp();d.meta.files=[a.name,b.name];
-  const done=()=>{applyTD(d,true);umsg(`已更新：回收價 ${d.meta.basePeriod}（共 ${rp.rows} 款）・加碼方案 ${d.meta.columns.map(c=>c.name).join('、')}${rp.colsOk?'':'（加碼表頭無法辨識，請確認欄位名稱）'}。使用檔案：${d.meta.files.join('、')}`,'ok')};
-  if(TD&&d.meta.updated&&d.meta.updated<TD.meta.updated){
-   pending=done;$('uwarnTxt').textContent=`注意：讀到的資料（${d.meta.updated}・${d.meta.basePeriod}）比目前使用的（${TD.meta.updated}・${TD.meta.basePeriod}）還舊。檔案：${d.meta.files.join('、')}`;
+  if(d.meta.columns.some(c=>!c.name||c.name.length>60))throw {msg:'無法辨識加碼金的機型欄位，已保留原本的資料。'};
+  d.meta.fetchedAt=nowStamp();d.meta.files=files;
+  const per=[...new Set(d.meta.columns.map(c=>c.period).filter(Boolean))].join('、');
+  const done=()=>{applyTD(d,true);umsg(`已更新至 ${d.meta.basePeriod} 這一期（共 ${rp.rows} 款）・加碼方案：${d.meta.columns.map(c=>c.name).join('、')}${per?'（'+per+'）':''}${rp.colsOk?'':'・表頭無法完整辨識，請確認欄位名稱'}。使用檔案：${files.join('、')}${skipped.length?'。尚未生效、已略過：'+skipped.join('、'):''}`,'ok')};
+  if(TD&&d.meta.updated<TD.meta.updated){
+   pending=done;$('uwarnTxt').textContent=`注意：讀到的資料（${d.meta.updated}・${d.meta.basePeriod}）比目前使用的（${TD.meta.updated}・${TD.meta.basePeriod}）還舊。檔案：${files.join('、')}`;
    $('uwarn').hidden=false;umsg('');return;
   }
   done();
  }catch(e){umsg(errText(e),'err')}
  finally{for(const id of ['upd','upm','upl'])$(id).disabled=false}
 }
-$('upd').onclick=()=>{
- if(!canDrive()){umsg('此檢視無法連接 Google Drive（需在 claude.ai 開啟，並連接 Google Drive）。可改用下方「手動選擇 PDF」。','err');return}
- runUpdate(()=>driveFile(DRIVE.base,'回收價'),()=>driveFile(DRIVE.bonus,'加碼金'));
-};
+const NODRIVE='此檢視無法連接 Google Drive（需在 claude.ai 開啟，並連接 Google Drive）。可改用下方「手動選擇 PDF」。';
+$('upd').onclick=()=>{if(!canDrive()){umsg(NODRIVE,'err');return}runUpdate(()=>pickFrom({kind:'folder',id:DRIVE_FOLDER}))};
 $('upl').onclick=()=>{
- const a=parseDrive($('lb').value),b=parseDrive($('lx').value);
- if(a===false||b===false){umsg('看不懂這個連結，請貼上 Google Drive 的檔案或資料夾連結（drive.google.com/…）。','err');return}
- if(!a&&!b){umsg('請至少貼上一個連結。','err');return}
- if(!canDrive()){umsg('此檢視無法連接 Google Drive（需在 claude.ai 開啟，並連接 Google Drive）。','err');return}
- runUpdate(()=>driveFile(a||DRIVE.base,'回收價'),()=>driveFile(b||DRIVE.bonus,'加碼金'));
+ const a=parseDrive($('lb').value);
+ if(a===false){umsg('看不懂這個連結，請貼上 Google Drive 的檔案或資料夾連結（drive.google.com/…）。','err');return}
+ if(!a){umsg('請先貼上連結。','err');return}
+ if(!canDrive()){umsg(NODRIVE,'err');return}
+ runUpdate(()=>pickFrom(a));
 };
 $('upm').onclick=()=>{
- const a=$('fb').files[0],b=$('fx').files[0];
- if(!a||!b){umsg('請先選好回收價和加碼金兩份 PDF。','err');return}
- runUpdate(async()=>({buf:await a.arrayBuffer(),name:a.name}),async()=>({buf:await b.arrayBuffer(),name:b.name}));
+ const a=$('fb').files[0];
+ if(!a){umsg('請先選好 PDF。','err');return}
+ runUpdate(async()=>{const res=await parseOne(await a.arrayBuffer());if(!okRes(res))throw {msg:BADFMT};return {res,files:[a.name],skipped:[]}});
 };
 $('uapply').onclick=()=>{$('uwarn').hidden=true;if(pending){pending();pending=null}};
 $('ucancel').onclick=()=>{$('uwarn').hidden=true;pending=null;umsg('已保留目前的資料。')};
